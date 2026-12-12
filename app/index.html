@@ -1,0 +1,149 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TailScope Agent — CoinGecko × Solana long-tail research</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#07110d;color:#e8f5ee;font:15px/1.45 Inter,system-ui,Segoe UI,Arial,sans-serif}
+header{display:flex;justify-content:space-between;align-items:center;padding:18px 26px;border-bottom:1px solid #1d3a2c;background:linear-gradient(90deg,#0a1f16,#07110d)}
+h1{margin:0;font-size:30px;letter-spacing:-.5px}h1 span{color:#3ddc97}.sub{color:#9fc7b2;margin-top:2px}
+.pill{border:1px solid #2b5c44;border-radius:999px;padding:7px 12px;color:#b9e8d2;background:#0c2419}
+main{display:grid;grid-template-columns:400px 1fr 360px;gap:16px;padding:16px}
+.card{background:#0b1c14;border:1px solid #1d3a2c;border-radius:16px;padding:16px;min-height:120px}
+h2{font-size:16px;margin:0 0 12px;text-transform:uppercase;letter-spacing:.08em;color:#8fd8b6}
+.row{display:grid;grid-template-columns:34px 1fr auto;gap:10px;align-items:center;padding:10px;border-radius:12px;cursor:pointer}
+.row:hover,.row.sel{background:#123324}.sym{font-weight:800;text-transform:uppercase}.name{color:#9fc7b2;font-size:13px}
+.score{font:800 22px ui-monospace,monospace;color:#3ddc97}.score.mid{color:#ffd166}.score.low{color:#ff7b72}
+.bar{height:8px;background:#173627;border-radius:99px;overflow:hidden}.bar i{display:block;height:100%;background:linear-gradient(90deg,#1f9d6c,#3ddc97)}
+.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}.stat{background:#0e261a;border-radius:12px;padding:12px}.stat b{display:block;font-size:19px}.stat span{color:#9fc7b2;font-size:12px}
+button,input,select{background:#0e261a;color:#e8f5ee;border:1px solid #2b5c44;border-radius:10px;padding:10px 12px}
+button{cursor:pointer;background:#14532d;font-weight:700}button:hover{background:#1b6b3c}
+input{width:100%} .flex{display:flex;gap:8px}.flex>*{flex:1}.muted{color:#9fc7b2}.warn{color:#ffd166}.bad{color:#ff7b72}.good{color:#3ddc97}
+canvas{width:100%;height:190px;background:#08170f;border-radius:12px}
+li{margin:7px 0}.mono{font-family:ui-monospace,monospace;font-size:12px;word-break:break-all}
+footer{padding:0 26px 22px;color:#9fc7b2;display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap}
+@media(max-width:1100px){main{grid-template-columns:1fr}.grid{grid-template-columns:repeat(2,1fr)}}
+</style></head><body>
+<header><div><h1>Tail<span>Scope</span> Agent</h1><div class="sub">AI research agent for long-tail Solana tokens — CoinGecko data in, evidence out. No hype, no signing.</div></div>
+<div class="pill" id="mode">● loading…</div></header>
+<main>
+<section class="card"><h2>Agent ranking</h2>
+<div class="flex"><select id="filter"><option value="0">All scores</option><option value="70">Score ≥ 70</option><option value="55">Score ≥ 55</option></select>
+<button id="live">Go live</button></div>
+<p class="muted" id="source"></p><div id="list"></div></section>
+
+<section class="card"><h2 id="title">Token brief</h2><canvas id="chart" width="900" height="380"></canvas>
+<div class="grid" id="stats" style="margin:12px 0"></div>
+<h2>Why the agent scored it</h2><div id="breakdown"></div>
+<h2 style="margin-top:18px">Agent brief</h2><ul id="brief"></ul>
+<div class="flex"><button id="detail">Verify Solana mint + community (CoinGecko)</button>
+<button id="conc">Holder concentration (Solana RPC)</button></div>
+<p id="verify" class="muted"></p></section>
+
+<aside>
+<section class="card"><h2>Solana wallet watchlist</h2>
+<p class="muted">Read-only public RPC. Paste any wallet — the agent reads SOL, SPL holdings and recent signatures. It never asks for a private key.</p>
+<input id="wallet" placeholder="Solana wallet address">
+<div class="flex" style="margin-top:8px"><button id="watch">Inspect wallet</button></div>
+<div id="walletOut" class="muted" style="margin-top:10px">No wallet inspected yet.</div></section>
+<section class="card" style="margin-top:16px"><h2>Alert feed</h2><ul id="alerts"></ul></section>
+<section class="card" style="margin-top:16px"><h2>How scoring works</h2>
+<p class="muted">Volume velocity 30 · Liquidity health 25 · Momentum quality 25 · Size headroom 20. Penalized: extreme 24h pumps, thin volume vs market cap, FDV ≫ market cap. Research aid only — not financial advice.</p></section>
+</aside></main>
+<footer><span>Market data via <b>CoinGecko API</b> · Solana data via public JSON-RPC (read-only)</span><span id="stamp"></span></footer>
+<script>
+let TOKENS=[],SEL=null,DETAIL=null;
+const $=id=>document.getElementById(id);
+const fmt$=v=>v==null?'—':'$'+Intl.NumberFormat('en',{notation:'compact',maximumFractionDigits:2}).format(v);
+const fmtPrice=v=>v==null?'—':'$'+(v>=1?v.toFixed(2):v>=0.01?v.toFixed(4):v.toPrecision(3));
+const pct=v=>v==null?'—':(v>=0?'+':'')+v.toFixed(1)+'%';
+const clamp=(v,a=0,b=100)=>Math.max(a,Math.min(b,v));
+function score(t){
+ const volRatio=t.total_volume/Math.max(t.market_cap,1);
+ const velocity=clamp(34+Math.log10(Math.max(volRatio,0.001))*58);           // volume vs size
+ const liquidity=clamp(volRatio*280-Math.max(0,volRatio-2)*16);                                       // tradability
+ const m24=t.price_change_percentage_24h||0,m7=t.price_change_percentage_7d_in_currency||0;
+ let momentum=clamp(50+clamp(m7,-30,60)*0.7-Math.max(0,Math.abs(m24)-15)*1.8);             // steady > parabolic
+ const headroom=clamp(108-Math.log10(Math.max(t.market_cap,1))*11);         // smaller = more headroom
+ const fdvPenalty=t.fully_diluted_valuation&&t.market_cap?clamp((t.fully_diluted_valuation/t.market_cap-2)*4,0,18):0;
+ const total=Math.round(clamp(velocity*.30+liquidity*.25+momentum*.25+headroom*.20-fdvPenalty));
+ return {total,velocity:Math.round(velocity),liquidity:Math.round(liquidity),momentum:Math.round(momentum),headroom:Math.round(headroom),fdvPenalty:Math.round(fdvPenalty),volRatio};
+}
+function brief(t,s){
+ const out=[];
+ out.push(`Score ${s.total}/100 — ${s.total>=70?'research priority':s.total>=55?'watchlist candidate':'low priority'} in the long-tail set.`);
+ out.push(`24h volume is ${(s.volRatio*100).toFixed(1)}% of market cap (${fmt$(t.total_volume)} vs ${fmt$(t.market_cap)}): ${s.volRatio>.15?'active turnover':s.volRatio>.05?'moderate turnover':'thin — exit risk'}.`);
+ out.push(`Momentum 24h ${pct(t.price_change_percentage_24h)}, 7d ${pct(t.price_change_percentage_7d_in_currency)}${Math.abs(t.price_change_percentage_24h||0)>25?' — parabolic move, agent penalizes chasing':''}.`);
+ if(s.fdvPenalty>3)out.push(`FDV is ${(t.fully_diluted_valuation/t.market_cap).toFixed(1)}× market cap — unlock/dilution overhang, −${s.fdvPenalty} pts.`);
+ out.push(`Next checks before any decision: verify Solana mint, top-holder concentration, and who is accumulating. Buttons below run both.`);
+ return out;
+}
+function renderList(){
+ const min=+$('filter').value;
+ $('list').innerHTML=TOKENS.filter(t=>t.s.total>=min).map(t=>`<div class="row ${SEL&&SEL.id===t.id?'sel':''}" onclick="select('${t.id}')">
+ <div class="muted">#${t.rank}</div><div><div class="sym">${t.symbol} <span class="name">${t.name}</span></div>
+ <div class="name">${fmt$(t.market_cap)} mcap · ${fmt$(t.total_volume)} vol · <span class="${(t.price_change_percentage_24h||0)>=0?'good':'bad'}">${pct(t.price_change_percentage_24h)}</span></div></div>
+ <div class="score ${t.s.total>=70?'':t.s.total>=55?'mid':'low'}">${t.s.total}</div></div>`).join('')||'<p class="muted">No tokens pass this filter.</p>';
+}
+function drawChart(t){
+ const c=$('chart'),x=c.getContext('2d');x.clearRect(0,0,c.width,c.height);
+ const p=t.sparkline||[];if(p.length<2)return;
+ const mn=Math.min(...p),mx=Math.max(...p),rg=(mx-mn)||1;
+ x.strokeStyle='#1d3a2c';for(let i=1;i<4;i++){x.beginPath();x.moveTo(0,c.height*i/4);x.lineTo(c.width,c.height*i/4);x.stroke()}
+ x.beginPath();p.forEach((v,i)=>{const px=i/(p.length-1)*(c.width-30)+15,py=c.height-25-(v-mn)/rg*(c.height-50);i?x.lineTo(px,py):x.moveTo(px,py)});
+ x.strokeStyle='#3ddc97';x.lineWidth=4;x.stroke();
+ x.lineTo(c.width-15,c.height-10);x.lineTo(15,c.height-10);x.closePath();x.fillStyle='rgba(61,220,151,.13)';x.fill();
+ x.fillStyle='#9fc7b2';x.font='24px system-ui';x.fillText('7d sparkline · CoinGecko',22,36);
+}
+window.select=id=>{
+ SEL=TOKENS.find(t=>t.id===id);DETAIL=null;$('verify').textContent='';
+ const t=SEL,s=t.s;$('title').textContent=`${t.name} (${t.symbol.toUpperCase()}) — score ${s.total}/100`;
+ drawChart(t);
+ $('stats').innerHTML=[['Price',fmtPrice(t.current_price)],['Market cap',fmt$(t.market_cap)],['24h volume',fmt$(t.total_volume)],['24h / 7d',pct(t.price_change_percentage_24h)+' / '+pct(t.price_change_percentage_7d_in_currency)]]
+  .map(([k,v])=>`<div class="stat"><span>${k}</span><b>${v}</b></div>`).join('');
+ $('breakdown').innerHTML=[['Volume velocity',s.velocity],['Liquidity health',s.liquidity],['Momentum quality',s.momentum],['Size headroom',s.headroom]]
+  .map(([k,v])=>`<p style="margin:8px 0 4px">${k} <b>${v}</b></p><div class="bar"><i style="width:${v}%"></i></div>`).join('')
+  +(s.fdvPenalty?`<p class="warn">FDV penalty −${s.fdvPenalty}</p>`:'');
+ $('brief').innerHTML=brief(t,s).map(x=>`<li>${x}</li>`).join('');
+ renderList();
+};
+function load(data,label){
+ TOKENS=data.tokens.map(t=>({...t,s:score(t)})).sort((a,b)=>b.s.total-a.s.total);
+ TOKENS.forEach((t,i)=>t.rank=i+1);
+ $('mode').textContent=label;$('source').textContent=data.source;
+ $('stamp').textContent='Snapshot: '+new Date(data.captured_at).toLocaleString();
+ $('alerts').innerHTML=TOKENS.slice(0,4).map(t=>`<li><b>${t.symbol.toUpperCase()}</b> score ${t.s.total} — ${t.s.total>=70?'research priority':'watching'} · vol/mcap ${(t.s.volRatio*100).toFixed(1)}%</li>`).join('')
+  +`<li class="muted">Agent re-scores on every live refresh; snapshot mode never invents prices.</li>`;
+ if(TOKENS[0])select(TOKENS[0].id);
+}
+async function boot(){
+ try{const st=await(await fetch('/api/status')).json();
+  $('mode').textContent='● snapshot mode · CoinGecko key: '+st.coingeckoKey;}catch(e){}
+ load(await(await fetch('/snapshot.json')).json(),'● snapshot mode (offline-safe)');
+}
+$('filter').onchange=renderList;
+$('live').onclick=async()=>{ $('live').textContent='Fetching CoinGecko…';
+ try{load(await(await fetch('/api/tokens')).json(),'● LIVE · CoinGecko API');}
+ catch(e){$('mode').textContent='● live failed: '+e.message+' — snapshot kept';}
+ $('live').textContent='Go live'; };
+$('detail').onclick=async()=>{ if(!SEL)return;$('verify').textContent='Asking CoinGecko for mint + community…';
+ try{DETAIL=await(await fetch('/api/token/'+SEL.id)).json();
+  const c=DETAIL.community||{};
+  $('verify').innerHTML=DETAIL.solanaMint
+   ?`Solana mint verified on CoinGecko: <span class="mono">${DETAIL.solanaMint}</span><br>Twitter followers ${c.twitter_followers??'—'} · Reddit subscribers ${c.reddit_subscribers??'—'} · Telegram users ${c.telegram_channel_user_count??'—'}`
+   :'<span class="warn">No Solana mint on CoinGecko for this asset — agent flags it as bridged / non-native. Do not treat as a Solana token.</span>';
+ }catch(e){$('verify').textContent='CoinGecko detail failed: '+e.message;} };
+$('conc').onclick=async()=>{ if(!DETAIL||!DETAIL.solanaMint){$('verify').textContent='Verify the Solana mint first.';return;}
+ $('verify').textContent='Reading largest token accounts from Solana RPC…';
+ try{const r=await fetch('/api/solana/concentration',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({mint:DETAIL.solanaMint})});
+  const d=await r.json();if(d.error)throw new Error(d.error);
+  $('verify').innerHTML=`Holder concentration: top 1 = <b class="${d.top1Pct>30?'bad':'good'}">${d.top1Pct.toFixed(1)}%</b> · top 5 = ${d.top5Pct.toFixed(1)}% of supply.${d.top1Pct>30?' <span class="bad">Agent risk flag: single-holder dominance.</span>':' No single-holder dominance.'}`;
+ }catch(e){$('verify').textContent='Solana RPC failed: '+e.message;} };
+$('watch').onclick=async()=>{ const a=$('wallet').value.trim();if(!a)return;
+ $('walletOut').textContent='Reading wallet from Solana RPC…';
+ try{const r=await fetch('/api/solana/wallet',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({address:a})});
+  const d=await r.json();if(d.error)throw new Error(d.error);
+  const tracked=new Set(TOKENS.map(t=>t.symbol.toUpperCase()));
+  $('walletOut').innerHTML=`<b>${d.sol.toFixed(4)} SOL</b> · ${d.holdings.length} SPL holdings<br>`
+   +d.holdings.slice(0,8).map(h=>`<div class="mono">${h.mint.slice(0,8)}… ${h.amount.toLocaleString()}</div>`).join('')
+   +`<p>Recent signatures: ${d.recent.length}${d.recent[0]?' · latest slot '+d.recent[0].slot:''}</p>`;
+ }catch(e){$('walletOut').textContent='Wallet read failed: '+e.message;} };
+boot();
+</script></body></html>

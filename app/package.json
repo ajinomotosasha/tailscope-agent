@@ -1,0 +1,1 @@
+{"name":"tailscope-agent","version":"1.0.0","private":true,"description":"AI research agent for long-tail Solana tokens powered by CoinGecko data","scripts":{"start":"node server.js"},"engines":{"node":">=18"}}
